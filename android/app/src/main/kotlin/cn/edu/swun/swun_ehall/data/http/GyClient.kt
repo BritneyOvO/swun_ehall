@@ -12,7 +12,8 @@ import javax.crypto.spec.SecretKeySpec
 import org.json.JSONObject
 
 const val K_GY = "https://gyglxt.swun.edu.cn"
-const val K_GY_SERVICE = "$K_GY/appcas/ssoLogin.jsp"
+const val K_GY_SERVICE =
+    "https://authserver.swun.edu.cn/authserver/oauth2.0/authorize?response_type=code&client_id=oGfbb4xz&redirect_uri=http%3A%2F%2Fgyglxt.swun.edu.cn%2Fappsys%2FswunCasLogin%2FmobileLogin&state=PositioningClock"
 private const val AES_KEY = "appcoChangeLocat"
 
 class GyClient(private val rs: RsGateway) {
@@ -33,7 +34,7 @@ class GyClient(private val rs: RsGateway) {
 
     fun loginWithCas(cas: CasClient) {
         this.cas = cas
-        token = rs.followSso(cas.ticketFor(K_GY_SERVICE), RsSites.GY)
+        token = rs.followSso(cas.oauthRedirectFor(K_GY_SERVICE), RsSites.GY)
         token?.let { onToken?.invoke(it) }
     }
 

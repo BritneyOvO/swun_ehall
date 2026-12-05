@@ -374,7 +374,7 @@ class RsGateway(private val app: Context) {
             }
         }
         if (got.isNullOrEmpty() && !usedWeb) {
-            val nav = if (url.contains("ticket=")) url else ticketUrl
+            val nav = if (url.contains("ticket=") || url.contains("code=") || url.contains("sqcode=")) url else ticketUrl
             open(nav, RsWait.Token, site)
             got = token(site)
         }

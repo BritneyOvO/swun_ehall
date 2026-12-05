@@ -138,6 +138,27 @@ class CasClient {
         error("未能换到 ticket (会话可能已过期)")
     }
 
+    /** 沿统一认证 OAuth2 授权入口换取带 code 的目标站回调 URL（用于公寓系统等 OAuth2 接入）。 */
+    fun oauthRedirectFor(authorizeUrl: String): String {
+        val started = System.nanoTime()
+        var url = authorizeUrl
+        repeat(8) { hop ->
+            val hopAt = System.nanoTime()
+            val r = CampusHttp.get(url)
+            val next = CampusHttp.location(r)
+            SwunLog.took(hopAt, "OAuth换票#$hop HTTP ${r.code}")
+            r.close()
+            if (!CampusHttp.isRedirect(r) || next.isEmpty()) error("未能完成 OAuth 授权 (会话可能已过期)")
+            val abs = CampusHttp.upgradeHttps(CampusHttp.absUrl(url, next))
+            if (!abs.contains("authserver.swun.edu.cn")) {
+                SwunLog.took(started, "OAuth换票完成")
+                return abs
+            }
+            url = abs
+        }
+        error("未能完成 OAuth 授权 (跳转次数过多)")
+    }
+
     private fun loginPage(): Response {
         var url = "$K_AUTH/login?service=${URLEncoder.encode(K_EHALL_SERVICE, "UTF-8")}"
         repeat(8) {
