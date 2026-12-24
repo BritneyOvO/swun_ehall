@@ -1,5 +1,23 @@
 # 更新说明 | Changelog
 
+## 1.3.0
+
+### 更新内容
+
+- 课表新增历史学期切换与周次速选面板，多学期离线缓存独立保存且不影响首页今日课程和课堂考勤。
+- 课表界面全面优化：合并为极简单行顶栏（周次 + 学期胶囊），升级为 10 色不撞色圆角卡片与沉底教师/教室排版，弱化网格线并强化「今天」主色胶囊与整列淡底纹；列表视图同步统一配色。
+- 修复考试页与首页待办未按考试时间排序导致「最近考试」显示错误的问题，已结束考试自动沉底并标注「已结束」。
+- 修复公寓打卡统一身份登录改为 OAuth2 授权流程。
+- 安全与工程加固：外网更新与外网图片请求隔离为严格系统 TLS 校验并限制可信下载地址、加固应用内更新安装路径校验、本地会话凭证（Cookie、蓝图会话与子系统 Token）升级为 AndroidKeyStore AES-GCM 加密存储、修复自定义 User-Agent 被拦截器覆盖、定位权限改为按需申请并拆分 Session 独立模块。
+
+### What's New
+
+- Added historical semester switching and a quick week picker to the timetable, with independent per-semester offline caches that keep Home's Today's Classes and classroom attendance unaffected.
+- Redesigned the timetable UI with a compact single-row header (week controls + semester pill), a 10-color non-colliding rounded card palette with bottom-aligned teacher/room metadata, softer grid lines, and a solid primary pill + tinted column highlight for today; aligned the list view with the same palette.
+- Fixed exam ordering on both the Exams screen and Home reminders so upcoming exams sort chronologically and highlight the true nearest exam, while finished exams move to the bottom with an ended label.
+- Switched apartment check-in CAS login to the OAuth2 authorization flow.
+- Security and architecture improvements: enforced standard system TLS and trusted GitHub URLs for updates/external images, validated APK install paths strictly inside the app update directory, encrypted persisted session cookies/tokens via AndroidKeyStore AES-GCM, preserved custom User-Agent headers, switched location permissions to on-demand prompts, and extracted dedicated helper modules from Session.
+
 ## 1.2.0
 
 ### 更新内容
