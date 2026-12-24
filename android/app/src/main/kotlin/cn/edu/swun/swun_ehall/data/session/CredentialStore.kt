@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import cn.edu.swun.swun_ehall.data.http.TextCipher
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -19,7 +20,7 @@ interface AccountCredentials {
     fun clearPassword()
 }
 
-class CredentialStore(app: Context) : AccountCredentials {
+class CredentialStore(app: Context) : AccountCredentials, TextCipher {
     private val prefs = app.getSharedPreferences("swun_session", 0)
 
     override var username: String
@@ -53,6 +54,35 @@ class CredentialStore(app: Context) : AccountCredentials {
 
     override fun clearPassword() {
         prefs.edit().remove("pass_blob").apply()
+    }
+
+    override fun protect(plain: String): String {
+        if (plain.isEmpty()) return ""
+        return TextCipher.PREFIX + encrypt(plain)
+    }
+
+    override fun unprotect(stored: String): String {
+        if (stored.isBlank()) return ""
+        return if (stored.startsWith(TextCipher.PREFIX)) {
+            decrypt(stored.removePrefix(TextCipher.PREFIX))
+        } else {
+            // Backward compatibility for legacy plaintext files/prefs before encryption.
+            stored
+        }
+    }
+
+    fun putSecret(key: String, value: String) {
+        if (value.isEmpty()) {
+            prefs.edit().remove(key).apply()
+        } else {
+            prefs.edit().putString(key, protect(value)).apply()
+        }
+    }
+
+    fun getSecret(key: String): String = unprotect(prefs.getString(key, "").orEmpty())
+
+    fun removeSecret(key: String) {
+        prefs.edit().remove(key).apply()
     }
 
     private fun key(): SecretKey {

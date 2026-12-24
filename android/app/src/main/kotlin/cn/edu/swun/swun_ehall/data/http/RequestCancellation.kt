@@ -38,6 +38,11 @@ internal class RequestCancellation {
         fun current(): RequestCancellation? = local.get()
         fun check() { current()?.checkActive() }
 
+        fun rethrowIfCancelled(t: Throwable) {
+            if (t is CancellationException) throw t
+            check()
+        }
+
         fun await(latch: CountDownLatch, timeoutMs: Long): Boolean {
             val owner = current()
             owner?.checkActive()

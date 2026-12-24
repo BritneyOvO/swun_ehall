@@ -5,6 +5,7 @@ import java.net.InetAddress
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
+import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.X509TrustManager
@@ -124,6 +125,51 @@ object CampusHttp {
         }
     }
 
+    internal fun isCampusHost(host: String): Boolean {
+        val h = host.trim().lowercase()
+        return h == "swun.edu.cn" || h.endsWith(".swun.edu.cn")
+    }
+
+    internal fun applyDefaultHeaders(request: Request): Request {
+        val hasUa = request.header("User-Agent") != null
+        val hasLang = request.header("Accept-Language") != null
+        if (hasUa && hasLang) return request
+        return request.newBuilder().apply {
+            if (!hasUa) header("User-Agent", K_UA)
+            if (!hasLang) header("Accept-Language", "zh-CN,zh;q=0.9")
+        }.build()
+    }
+
+    /** Standard TLS client for non-campus hosts (e.g. GitHub releases, external assets). */
+    val externalClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(ipv4Dns)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.MINUTES)
+            .eventListenerFactory { call ->
+                val cancellation = RequestCancellation.current()?.onCancel { call.cancel() }
+                object : EventListener() {
+                    override fun callEnd(call: Call) {
+                        cancellation?.close()
+                    }
+
+                    override fun callFailed(call: Call, ioe: IOException) {
+                        cancellation?.close()
+                    }
+                }
+            }
+            .build()
+    }
+
+    val externalImageClient: OkHttpClient by lazy {
+        externalClient.newBuilder()
+            .callTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
     val followClient: OkHttpClient by lazy {
         client.newBuilder()
             .followRedirects(true)
@@ -137,6 +183,11 @@ object CampusHttp {
             .callTimeout(20, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .build()
+    }
+
+    fun imageClientFor(url: String): OkHttpClient {
+        val host = runCatching { url.toHttpUrl().host }.getOrDefault("")
+        return if (isCampusHost(host)) imageClient else externalImageClient
     }
 
     val client: OkHttpClient = OkHttpClient.Builder()
@@ -179,17 +230,16 @@ object CampusHttp {
         }
         .dns(ipv4Dns)
         .sslSocketFactory(sslFactory, trustAll)
-        .hostnameVerifier { _, _ -> true }
+        .hostnameVerifier { hostname, session ->
+            isCampusHost(hostname) || HttpsURLConnection.getDefaultHostnameVerifier().verify(hostname, session)
+        }
         .followRedirects(false)
         .followSslRedirects(false)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             RequestCancellation.check()
-            val req = chain.request().newBuilder()
-                .header("User-Agent", K_UA)
-                .header("Accept-Language", "zh-CN,zh;q=0.9")
-                .build()
+            val req = applyDefaultHeaders(chain.request())
             val resp = chain.proceed(req)
             if (resp.code == 412) {
                 val waf = cookies.loadForRequest(req.url)

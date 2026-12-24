@@ -30,6 +30,7 @@ import androidx.navigation.NavHostController
 import cn.edu.swun.swun_ehall.data.model.Lesson
 import cn.edu.swun.swun_ehall.data.model.kPeriodTimes
 import cn.edu.swun.swun_ehall.data.model.minutesNow
+import cn.edu.swun.swun_ehall.data.model.nearestUpcomingExam
 import cn.edu.swun.swun_ehall.data.session.Session
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
@@ -124,7 +125,7 @@ fun HomeScreen(
             QuickActions(quickActions) { nav.navigate(it) }
             HomeSectionTitle("校园服务")
             ServiceGroups(groups) { nav.navigate(it) }
-            session.exams.firstOrNull()?.let { exam ->
+            nearestUpcomingExam(session.exams)?.let { exam ->
                 HomeSectionTitle("待办")
                 Card(modifier = Modifier.fillMaxWidth(), onClick = { nav.navigate("exams") }) {
                     Row(

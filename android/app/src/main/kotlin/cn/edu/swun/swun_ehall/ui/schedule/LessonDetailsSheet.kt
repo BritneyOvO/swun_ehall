@@ -24,9 +24,13 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowBottomSheet
 
 @Composable
-internal fun LessonDetailsSheet(lesson: Lesson, week: Int, date: LocalDate, onDismiss: () -> Unit) {
-    val day = kWeekdayLabels[date.dayOfWeek.value]
-    val dateText = "第 ${week} 周 · ${day} ${date.monthValue}月${date.dayOfMonth}日"
+internal fun LessonDetailsSheet(lesson: Lesson, week: Int, date: LocalDate?, onDismiss: () -> Unit) {
+    val day = kWeekdayLabels.getOrElse(date?.dayOfWeek?.value ?: lesson.weekday) { "" }
+    val dateText = if (date != null) {
+        "第 ${week} 周 · ${day} ${date.monthValue}月${date.dayOfMonth}日"
+    } else {
+        "第 ${week} 周 · $day"
+    }
     val period = if (lesson.start == lesson.end) "第${lesson.start}节" else "第${lesson.start}–${lesson.end}节"
     val start = kPeriodTimes.firstOrNull { it.first == lesson.start }?.second?.first
     val end = kPeriodTimes.firstOrNull { it.first == lesson.end }?.second?.second

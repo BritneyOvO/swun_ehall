@@ -31,6 +31,9 @@ import cn.edu.swun.swun_ehall.data.model.LeaveStudentInfo
 import cn.edu.swun.swun_ehall.data.model.LeaveSummary
 import cn.edu.swun.swun_ehall.data.model.CalendarEvent
 import cn.edu.swun.swun_ehall.data.model.SchoolCalendar
+import cn.edu.swun.swun_ehall.data.model.SchoolTerm
+import cn.edu.swun.swun_ehall.data.model.currentSchoolTerm
+import cn.edu.swun.swun_ehall.data.model.normalizeXqm
 import java.time.DayOfWeek
 import java.time.LocalDate
 
@@ -55,6 +58,32 @@ object DemoData {
         Lesson("无线网络与移动计算", "H-206", "陈建英", 4, 9, 2, "1111111111111111"),
         Lesson("网络攻防", "BS-223", "陈浩", 5, 9, 2, "1111111111111111"),
     )
+
+    fun scheduleFor(term: SchoolTerm): Pair<List<Lesson>, LocalDate?> {
+        val cur = currentSchoolTerm()
+        if (term.sameAs(cur)) return schedule to null
+        val y = term.xnm.toIntOrNull() ?: 2025
+        val sem = normalizeXqm(term.xqm)
+        val firstMonday = if (sem == "12") LocalDate.of(y + 1, 3, 2) else LocalDate.of(y, 9, 1)
+        val lessons = if (sem == "12") {
+            listOf(
+                Lesson("数据结构与算法", "BW-204", "张敏", 1, 1, 2, "1111111111111111"),
+                Lesson("计算机网络基础", "BS-312", "刘强", 2, 3, 2, "1111111111111111"),
+                Lesson("大学物理实验Ⅳ", "实验楼302", "王伟", 3, 5, 2, "0011111111000000"),
+                Lesson("操作系统原理", "BW-108", "赵明", 4, 3, 2, "1111111111111111"),
+                Lesson("计算机科学与技术引论", "H-105", "李华", 5, 1, 2, "1111111100000000"),
+            )
+        } else {
+            listOf(
+                Lesson("高等数学Ⅰ（上）", "BX-201", "周涛", 1, 1, 2, "1111111111111111"),
+                Lesson("大学英语I(一)", "H-302", "林静", 2, 5, 2, "1111111111111111"),
+                Lesson("程序设计基础", "BS-210", "陈磊", 3, 1, 2, "1111111111111111"),
+                Lesson("马克思主义基本原理", "BX-317", "吴音萃", 4, 5, 2, "1111111111111111"),
+                Lesson("高等数学Ⅰ（上）", "BX-201", "周涛", 5, 3, 2, "1111111111111111"),
+            )
+        }
+        return lessons to firstMonday
+    }
 
     val grades = listOf(
         Grade("高等数学Ⅰ（上）", "4.5", "89.6", "3.70", "学科基础课", "2024", "3"),

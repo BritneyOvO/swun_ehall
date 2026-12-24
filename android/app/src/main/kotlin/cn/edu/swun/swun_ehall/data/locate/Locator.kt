@@ -21,17 +21,24 @@ class Locator(private val app: Context) {
     suspend fun getFix(): GeoFix = suspendCancellableCoroutine { cont ->
         val key = BuildConfig.AMAP_KEY.trim()
         val fine = ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_FINE_LOCATION)
+        val coarse = ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_COARSE_LOCATION)
         if (fine != PackageManager.PERMISSION_GRANTED) {
-            val lm = app.getSystemService(Context.LOCATION_SERVICE) as LocationManager
-            val last = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-                ?: lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+            if (coarse != PackageManager.PERMISSION_GRANTED) {
+                cont.resumeWithException(IllegalStateException("没有定位权限"))
+                return@suspendCancellableCoroutine
+            }
+            val last = try {
+                val lm = app.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+                lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+            } catch (_: SecurityException) {
+                null
+            }
             if (last != null) {
-                val src = if (last.provider == LocationManager.GPS_PROVIDER) "gps" else "network"
                 cont.resume(
-                    GeoFix(last.latitude, last.longitude, last.accuracy.toDouble(), src, "wgs84".takeIf { src == "gps" } ?: "gcj02"),
+                    GeoFix(last.latitude, last.longitude, last.accuracy.toDouble(), "network", "gcj02"),
                 )
             } else {
-                cont.resumeWithException(IllegalStateException("没有定位权限"))
+                cont.resumeWithException(IllegalStateException("需要精确定位权限"))
             }
             return@suspendCancellableCoroutine
         }

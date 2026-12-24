@@ -206,7 +206,60 @@ data class Exam(
     val time: String,
     val place: String,
     val seat: String,
+) {
+    fun timeRange(): Pair<java.time.LocalDateTime, java.time.LocalDateTime>? = parseExamTimeRange(time)
+
+    fun isEnded(now: java.time.LocalDateTime = java.time.LocalDateTime.now()): Boolean {
+        val end = timeRange()?.second ?: return false
+        return now.isAfter(end)
+    }
+}
+
+private val ExamTimeRegex = Regex(
+    """(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})\D*(\d{1,2}):(\d{2})(?:\D*(\d{1,2}):(\d{2}))?""",
 )
+
+fun parseExamTimeRange(raw: String): Pair<java.time.LocalDateTime, java.time.LocalDateTime>? {
+    val m = ExamTimeRegex.find(raw.trim()) ?: return null
+    return runCatching {
+        val year = m.groupValues[1].toInt()
+        val month = m.groupValues[2].toInt()
+        val day = m.groupValues[3].toInt()
+        val sh = m.groupValues[4].toInt()
+        val sm = m.groupValues[5].toInt()
+        val start = java.time.LocalDateTime.of(year, month, day, sh, sm)
+        val eh = m.groupValues[6].toIntOrNull()
+        val em = m.groupValues[7].toIntOrNull()
+        val end = if (eh != null && em != null) {
+            java.time.LocalDateTime.of(year, month, day, eh, em)
+        } else {
+            start.plusHours(2)
+        }
+        start to end
+    }.getOrNull()
+}
+
+fun sortExams(
+    exams: List<Exam>,
+    now: java.time.LocalDateTime = java.time.LocalDateTime.now(),
+): List<Exam> {
+    return exams.sortedWith(
+        compareBy<Exam>(
+            { it.isEnded(now) },
+            { it.timeRange() == null },
+            { it.timeRange()?.first ?: java.time.LocalDateTime.MAX },
+            { it.name },
+        ),
+    )
+}
+
+fun nearestUpcomingExam(
+    exams: List<Exam>,
+    now: java.time.LocalDateTime = java.time.LocalDateTime.now(),
+): Exam? {
+    val sorted = sortExams(exams, now)
+    return sorted.firstOrNull { !it.isEnded(now) }
+}
 
 data class PlanCourse(
     val name: String,
@@ -240,6 +293,10 @@ data class SchoolTerm(
     val xqm: String,
 ) {
     val isAll: Boolean get() = xnm.isEmpty() && xqm.isEmpty()
+
+    fun sameAs(other: SchoolTerm): Boolean =
+        xnm == other.xnm && normalizeXqm(xqm) == normalizeXqm(other.xqm)
+
     val label: String
         get() {
             if (isAll) return "全部学期"
@@ -250,6 +307,18 @@ data class SchoolTerm(
                 else -> "第1学期"
             }
             return if (y <= 0) season else "$y-${y + 1}学年 $season"
+        }
+
+    val shortLabel: String
+        get() {
+            if (isAll) return "全部学期"
+            val y = xnm.toIntOrNull() ?: 0
+            val season = when (normalizeXqm(xqm)) {
+                "12" -> "春"
+                "16" -> "夏"
+                else -> "秋"
+            }
+            return if (y <= 0) label else "$y-${y + 1} $season"
         }
 }
 
@@ -319,13 +388,21 @@ fun currentSchoolTerm(today: java.time.LocalDate = java.time.LocalDate.now()): S
 }
 
 fun buildGradeTerms(studentId: String, grade: String): List<SchoolTerm> {
-    val cur = currentSchoolTerm()
-    val curY = cur.xnm.toIntOrNull() ?: 2024
+    return listOf(SchoolTerm("", "")) + buildScheduleTerms(studentId, grade)
+}
+
+fun buildScheduleTerms(
+    studentId: String,
+    grade: String,
+    today: java.time.LocalDate = java.time.LocalDate.now(),
+): List<SchoolTerm> {
+    val cur = currentSchoolTerm(today)
+    val curY = cur.xnm.toIntOrNull() ?: today.year
     var start = curY - 5
     val enroll = Regex("""(19|20)\d{2}""").find(grade)?.value?.toIntOrNull()
         ?: Regex("""^(19|20)\d{2}""").find(studentId)?.value?.toIntOrNull()
     if (enroll != null && enroll in 2000..curY) start = enroll
-    val out = mutableListOf(SchoolTerm("", ""))
+    val out = mutableListOf<SchoolTerm>()
     for (xnm in curY downTo start) {
         val isCur = xnm == curY
         if (!isCur || cur.xqm == "12" || cur.xqm == "16") out.add(SchoolTerm("$xnm", "12"))

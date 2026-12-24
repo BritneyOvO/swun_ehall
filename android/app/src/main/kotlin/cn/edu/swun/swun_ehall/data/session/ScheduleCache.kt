@@ -27,9 +27,17 @@ data class CachedSchedule(
 class ScheduleCache(private val directory: File) {
     @Synchronized
     fun load(account: String, term: SchoolTerm): CachedSchedule? {
-        if (account.isBlank()) return null
+        if (account.isBlank() || term.xnm.isBlank() || term.xqm.isBlank()) return null
+        val candidates = listOf(fileFor(account, term), legacyFileFor(account))
+        for (file in candidates) {
+            val loaded = readFile(file, account, term)
+            if (loaded != null) return loaded
+        }
+        return null
+    }
+
+    private fun readFile(file: File, account: String, term: SchoolTerm): CachedSchedule? {
         return try {
-            val file = fileFor(account)
             if (!file.exists()) return null
             val root = JSONObject(file.readText())
             if (root.optInt("version") != 1 || root.optString("account") != account.trim()) return null
@@ -82,7 +90,7 @@ class ScheduleCache(private val directory: File) {
             })
         }
         check(directory.exists() || directory.mkdirs()) { "无法创建课表缓存目录" }
-        val target = fileFor(account)
+        val target = fileFor(account, schedule.term)
         val temporary = File(directory, target.name + ".tmp")
         temporary.writeText(root.toString())
         if (!temporary.renameTo(target)) {
@@ -94,15 +102,27 @@ class ScheduleCache(private val directory: File) {
     @Synchronized
     fun remove(account: String) {
         if (account.isBlank()) return
-        val file = fileFor(account)
-        file.delete()
-        File(directory, file.name + ".tmp").delete()
+        val hash = accountHash(account)
+        directory.listFiles()?.forEach { file ->
+            if (file.name == "$hash.json" ||
+                file.name == "$hash.json.tmp" ||
+                file.name.startsWith("${hash}_")
+            ) {
+                file.delete()
+            }
+        }
     }
 
-    private fun fileFor(account: String): File {
-        val key = MessageDigest.getInstance("SHA-256").digest(account.trim().toByteArray())
+    private fun accountHash(account: String): String =
+        MessageDigest.getInstance("SHA-256").digest(account.trim().toByteArray())
             .joinToString("") { "%02x".format(it) }
-        return File(directory, "$key.json")
+
+    private fun legacyFileFor(account: String): File = File(directory, "${accountHash(account)}.json")
+
+    private fun fileFor(account: String, term: SchoolTerm): File {
+        val year = term.xnm.trim().replace(Regex("[^0-9A-Za-z_-]"), "_")
+        val sem = normalizeXqm(term.xqm).replace(Regex("[^0-9A-Za-z_-]"), "_")
+        return File(directory, "${accountHash(account)}_${year}_${sem}.json")
     }
 
     private fun valid(lesson: Lesson): Boolean = lesson.name.isNotBlank() && lesson.weekday in 1..7 &&

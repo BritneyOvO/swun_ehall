@@ -19,11 +19,16 @@ import cn.edu.swun.swun_ehall.MainActivity
 import cn.edu.swun.swun_ehall.R
 import cn.edu.swun.swun_ehall.data.model.AppRelease
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.Call
 
 object UpdateDownload {
     enum class Status { Idle, Running, Done, Failed }
@@ -90,6 +95,7 @@ object UpdateDownload {
 class UpdateDownloadService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
+    @Volatile private var activeCall: Call? = null
     private lateinit var nm: NotificationManager
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -122,6 +128,8 @@ class UpdateDownloadService : Service() {
                 startDownload(url, version)
             }
             UpdateDownload.ACTION_CANCEL -> {
+                activeCall?.cancel()
+                activeCall = null
                 job?.cancel()
                 UpdateDownload.status = UpdateDownload.Status.Failed
                 UpdateDownload.error = "已取消"
@@ -132,33 +140,54 @@ class UpdateDownloadService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onDestroy() {
+        activeCall?.cancel()
+        activeCall = null
+        scope.cancel()
+        super.onDestroy()
+    }
+
     private fun startDownload(url: String, version: String) {
+        activeCall?.cancel()
+        activeCall = null
         job?.cancel()
         job = scope.launch {
             try {
                 val rel = AppRelease(version, "", url, "", false)
                 var lastPct = -1
-                val file = UpdateClient.download(this@UpdateDownloadService, rel) { p ->
-                    UpdateDownload.progress = p
+                val file = UpdateClient.download(
+                    context = this@UpdateDownloadService,
+                    rel = rel,
+                    isCancelled = { !isActive },
+                    onCallCreated = { activeCall = it },
+                ) { p ->
                     val pct = (p * 100).toInt().coerceIn(0, 100)
                     if (pct - lastPct >= 2 || pct == 100) {
+                        scope.launch(Dispatchers.Main) { UpdateDownload.progress = p }
                         nm.notify(UpdateDownload.NOTIFY_PROGRESS, progressNotification(pct, version))
                         lastPct = pct
                     }
                 }
-                UpdateDownload.file = file
-                UpdateDownload.progress = 1f
-                UpdateDownload.status = UpdateDownload.Status.Done
+                withContext(Dispatchers.Main) {
+                    UpdateDownload.file = file
+                    UpdateDownload.progress = 1f
+                    UpdateDownload.status = UpdateDownload.Status.Done
+                }
                 nm.cancel(UpdateDownload.NOTIFY_PROGRESS)
                 nm.notify(UpdateDownload.NOTIFY_DONE, doneNotification(file, version))
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                if (UpdateDownload.status != UpdateDownload.Status.Failed) {
-                    UpdateDownload.status = UpdateDownload.Status.Failed
-                    UpdateDownload.error = e.message ?: "下载失败"
-                    nm.cancel(UpdateDownload.NOTIFY_PROGRESS)
-                    nm.notify(UpdateDownload.NOTIFY_DONE, failNotification(e.message ?: "下载失败"))
+                withContext(Dispatchers.Main) {
+                    if (UpdateDownload.status != UpdateDownload.Status.Failed) {
+                        UpdateDownload.status = UpdateDownload.Status.Failed
+                        UpdateDownload.error = e.message ?: "下载失败"
+                        nm.cancel(UpdateDownload.NOTIFY_PROGRESS)
+                        nm.notify(UpdateDownload.NOTIFY_DONE, failNotification(e.message ?: "下载失败"))
+                    }
                 }
             } finally {
+                activeCall = null
                 stopForeground(STOP_FOREGROUND_DETACH)
                 stopSelf()
             }

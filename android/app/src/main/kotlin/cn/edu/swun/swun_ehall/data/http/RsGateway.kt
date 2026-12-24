@@ -407,8 +407,7 @@ class RsGateway(private val app: Context) {
             try {
                 writeLocalStorage(k, value, site.host)
             } catch (e: Exception) {
-                if (e is java.util.concurrent.CancellationException) throw e
-                RequestCancellation.check()
+                RequestCancellation.rethrowIfCancelled(e)
             }
         }
     }
@@ -417,8 +416,7 @@ class RsGateway(private val app: Context) {
         try {
             unlock(url)
         } catch (e: Exception) {
-            if (e is java.util.concurrent.CancellationException) throw e
-            RequestCancellation.check()
+            RequestCancellation.rethrowIfCancelled(e)
             android.util.Log.w("swun", "[rs] unlock $url $e")
         }
     }
@@ -501,8 +499,7 @@ class RsGateway(private val app: Context) {
                 text = o.optString("text"),
             )
         } catch (e: Exception) {
-            if (e is java.util.concurrent.CancellationException) throw e
-            RequestCancellation.check()
+            RequestCancellation.rethrowIfCancelled(e)
             PageSnap("", 0, false, "")
         }
     }
@@ -553,8 +550,7 @@ class RsGateway(private val app: Context) {
         return try {
             jsCall(s, script, 6_000)
         } catch (e: Exception) {
-            if (e is java.util.concurrent.CancellationException) throw e
-            RequestCancellation.check()
+            RequestCancellation.rethrowIfCancelled(e)
             ""
         }
     }
@@ -671,7 +667,12 @@ class RsGateway(private val app: Context) {
         }
 
         override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
-            handler?.proceed()
+            val host = error?.url?.toHttpUrlOrNull()?.host.orEmpty()
+            if (CampusHttp.isCampusHost(host)) {
+                handler?.proceed()
+            } else {
+                handler?.cancel()
+            }
         }
     }
 
@@ -767,8 +768,7 @@ class RsGateway(private val app: Context) {
             }
             RsHit(r.code, CampusHttp.text(r), CampusHttp.location(r).ifEmpty { url })
         } catch (e: Exception) {
-            if (e is java.util.concurrent.CancellationException) throw e
-            RequestCancellation.check()
+            RequestCancellation.rethrowIfCancelled(e)
             null
         }
     }
@@ -991,8 +991,7 @@ class RsGateway(private val app: Context) {
                 ?: return false
             putExact(http.host, page, pairs) > 0
         } catch (e: Exception) {
-            if (e is java.util.concurrent.CancellationException) throw e
-            RequestCancellation.check()
+            RequestCancellation.rethrowIfCancelled(e)
             false
         }
     }
@@ -1135,8 +1134,7 @@ class RsGateway(private val app: Context) {
         return try {
             org.json.JSONTokener(value).nextValue()?.toString() ?: value
         } catch (e: Exception) {
-            if (e is java.util.concurrent.CancellationException) throw e
-            RequestCancellation.check()
+            RequestCancellation.rethrowIfCancelled(e)
             if (value.length >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
                 value.substring(1, value.length - 1).replace("\\\"", "\"").replace("\\n", "\n")
             } else value

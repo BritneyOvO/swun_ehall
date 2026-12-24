@@ -1,8 +1,6 @@
 package cn.edu.swun.swun_ehall.ui.leave
 
-import android.Manifest
 import android.app.Application
-import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,7 +22,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.navigation.NavHostController
 import cn.edu.swun.swun_ehall.SwunApplication
 import cn.edu.swun.swun_ehall.data.model.LeaveCancelForm
@@ -37,6 +34,7 @@ import cn.edu.swun.swun_ehall.ui.common.FeatureLoadingPage
 import cn.edu.swun.swun_ehall.ui.common.FeatureNoticeHost
 import cn.edu.swun.swun_ehall.ui.common.FeatureSection
 import cn.edu.swun.swun_ehall.ui.common.rememberFeatureNotices
+import cn.edu.swun.swun_ehall.ui.common.rememberLocationPermissionRequester
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Button
@@ -86,19 +84,12 @@ fun LeaveCancelScreen(session: Session, nav: NavHostController, leaveNo: String)
         }
     }
 
-    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-        if (result.values.any { it }) scope.launch { locateAndValidate() }
-        else notices.error("需要定位权限才能按学校规则校验销假位置")
+    val withLocationPermission = rememberLocationPermissionRequester {
+        notices.error("需要定位权限才能按学校规则校验销假位置")
     }
 
     fun requestLocation() {
-        val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (fine || coarse) {
-            scope.launch { locateAndValidate() }
-        } else {
-            locationPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-        }
+        withLocationPermission { scope.launch { locateAndValidate() } }
     }
 
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->

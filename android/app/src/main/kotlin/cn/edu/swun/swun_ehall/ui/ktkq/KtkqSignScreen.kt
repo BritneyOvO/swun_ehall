@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -45,6 +46,8 @@ import cn.edu.swun.swun_ehall.ui.common.FeatureLoading
 import cn.edu.swun.swun_ehall.ui.common.FeatureLoadingPage
 import cn.edu.swun.swun_ehall.ui.common.FeatureSection
 import cn.edu.swun.swun_ehall.ui.common.RefreshNav
+import cn.edu.swun.swun_ehall.ui.common.hasLocationPermission
+import cn.edu.swun.swun_ehall.ui.common.rememberLocationPermissionRequester
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -75,8 +78,13 @@ fun KtkqSignScreen(session: Session, nav: NavHostController, activityId: String)
     var punchingId by remember { mutableStateOf<String?>(null) }
     val codes = remember { mutableStateMapOf<String, String>() }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val notices = rememberFeatureNotices(activityId, session.studentId, session.demoMode)
     FeatureNoticeHost(notices)
+    val withLocationPermission = rememberLocationPermissionRequester {
+        locError = "需要定位权限才能获取当前位置"
+        notices.error("需要定位权限才能获取当前位置", "缺少定位权限")
+    }
     val cs = MiuixTheme.colorScheme
 
     fun toast(m: String) {
@@ -115,7 +123,7 @@ fun KtkqSignScreen(session: Session, nav: NavHostController, activityId: String)
             }
             loading = false
             extrasLoading = true
-            if (!locating) scope.launch { locate() }
+            if (!locating && hasLocationPermission(context)) scope.launch { locate() }
             extrasJob = scope.launch {
                 try {
                     val extra = session.ktkqSignExtras(current)
@@ -265,7 +273,7 @@ fun KtkqSignScreen(session: Session, nav: NavHostController, activityId: String)
                     pos = pos,
                     locating = locating,
                     locError = locError,
-                    onRelocate = { scope.launch { locate(force = true) } },
+                    onRelocate = { withLocationPermission { scope.launch { locate(force = true) } } },
                 )
                 if (fenceRing.size >= 3) {
                     val ring = fenceRing.map { (lat, lng) -> Geo.wgs84ToGcj02(lat, lng) }
@@ -297,8 +305,16 @@ fun KtkqSignScreen(session: Session, nav: NavHostController, activityId: String)
                             code = codes[act.activityId] ?: act.signCode,
                             onCode = { codes[act.activityId] = it },
                             onPunch = {
-                                scope.launch {
-                                    punch(act, data, room, PunchSpot.Gps, fence?.name, ::toast)
+                                if (session.demoMode) {
+                                    scope.launch {
+                                        punch(act, data, room, PunchSpot.Gps, fence?.name, ::toast)
+                                    }
+                                } else {
+                                    withLocationPermission {
+                                        scope.launch {
+                                            punch(act, data, room, PunchSpot.Gps, fence?.name, ::toast)
+                                        }
+                                    }
                                 }
                             },
                             onFence = {

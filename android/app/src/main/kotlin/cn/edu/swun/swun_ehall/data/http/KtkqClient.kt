@@ -777,8 +777,7 @@ fun ktkqLooksPortalClosed(e: Throwable): Boolean {
 }
 
 internal fun rethrowKtkqFailure(e: Exception) {
-    if (e is java.util.concurrent.CancellationException) throw e
-    RequestCancellation.check()
+    RequestCancellation.rethrowIfCancelled(e)
     if (ktkqLooksAuthError(e) || ktkqLooksPortalClosed(e) || e.message.orEmpty().contains("网关")) throw e
 }
 

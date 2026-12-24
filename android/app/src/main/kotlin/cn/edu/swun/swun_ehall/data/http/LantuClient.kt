@@ -41,7 +41,10 @@ internal fun parseLantuResponse(status: Int, body: String, authenticated: Boolea
     return result
 }
 
-class LantuClient(private val persistFile: File? = null) {
+class LantuClient(
+    private val persistFile: File? = null,
+    private val cipher: TextCipher = TextCipher.Plain,
+) {
     var token: String = ""
     var uuid: String = "web" + System.currentTimeMillis().toString(16)
     var schoolId: Int = 187
@@ -159,7 +162,12 @@ class LantuClient(private val persistFile: File? = null) {
         val f = persistFile ?: return false
         if (!f.exists()) return false
         return try {
-            val m = JSONObject(f.readText())
+            val raw = cipher.unprotect(f.readText())
+            if (raw.isBlank()) {
+                token = ""
+                return false
+            }
+            val m = JSONObject(raw)
             token = m.optString("token")
             uuid = m.optString("uuid").ifBlank { uuid }
             schoolId = m.optString("schoolId").toIntOrNull() ?: schoolId
@@ -216,15 +224,20 @@ class LantuClient(private val persistFile: File? = null) {
         val safeLogin = JSONObject(userLogin.toString()).apply {
             remove("pid"); remove("securityPassword"); remove("password")
         }
-        f.writeText(
-            JSONObject().apply {
-                put("token", token)
-                put("uuid", uuid)
-                put("schoolId", schoolId)
-                put("userBaseInfo", safeBase)
-                put("userLoginInfo", safeLogin)
-            }.toString(),
-        )
+        val payload = JSONObject().apply {
+            put("token", token)
+            put("uuid", uuid)
+            put("schoolId", schoolId)
+            put("userBaseInfo", safeBase)
+            put("userLoginInfo", safeLogin)
+        }.toString()
+        f.parentFile?.mkdirs()
+        val tmp = File(f.parentFile, "${f.name}.tmp")
+        tmp.writeText(cipher.protect(payload))
+        if (!tmp.renameTo(f)) {
+            f.writeText(cipher.protect(payload))
+            tmp.delete()
+        }
     }
 
     private fun applyLogin(r: JSONObject) {

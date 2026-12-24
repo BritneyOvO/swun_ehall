@@ -34,6 +34,7 @@ import cn.edu.swun.swun_ehall.ui.common.FeatureLoadingPage
 import cn.edu.swun.swun_ehall.ui.common.FeatureMutedPanel
 import cn.edu.swun.swun_ehall.ui.common.FeatureSection
 import cn.edu.swun.swun_ehall.ui.common.RefreshNav
+import cn.edu.swun.swun_ehall.ui.common.rememberLocationPermissionRequester
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import top.yukonga.miuix.kmp.basic.Button
@@ -52,6 +53,9 @@ fun ClockScreen(session: Session, nav: NavHostController) {
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(!session.demoMode) }
+    val withLocationPermission = rememberLocationPermissionRequester {
+        notices.error("需要定位权限才能完成公寓打卡", "缺少定位权限")
+    }
     suspend fun refresh() {
         loading = true
         try {
@@ -113,7 +117,11 @@ fun ClockScreen(session: Session, nav: NavHostController) {
                     Button(
                         onClick = {
                             if (busy) return@Button
-                            scope.launch { punch(useCampusFence = false) }
+                            if (session.demoMode) {
+                                scope.launch { punch(useCampusFence = false) }
+                            } else {
+                                withLocationPermission { scope.launch { punch(useCampusFence = false) } }
+                            }
                         },
                         modifier = Modifier.fillMaxWidth(),
                         enabled = !busy,

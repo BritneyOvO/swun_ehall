@@ -89,7 +89,7 @@ class GyClient(private val rs: RsGateway) {
         val json = try {
             api("GET", "/appao/appApi/getPositionListByParams?personId=$uid&type=gcj02")
         } catch (e: Exception) {
-            if (e is java.util.concurrent.CancellationException) throw e
+            RequestCancellation.rethrowIfCancelled(e)
             val message = e.message.orEmpty()
             if (message.contains("夜间关闭") || message.contains("不在服务时间") ||
                 message.contains("网关拦截")
@@ -106,7 +106,7 @@ class GyClient(private val rs: RsGateway) {
         val json = try {
             api("GET", "/appao/appApi/getMobileScheduleByDate?userId=$uid")
         } catch (e: Exception) {
-            if (e is java.util.concurrent.CancellationException) throw e
+            RequestCancellation.rethrowIfCancelled(e)
             val message = e.message.orEmpty()
             if (message.contains("夜间关闭") || message.contains("不在服务时间") ||
                 message.contains("网关拦截")

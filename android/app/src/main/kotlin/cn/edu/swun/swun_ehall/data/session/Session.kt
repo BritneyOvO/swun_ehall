@@ -1,8 +1,6 @@
 package cn.edu.swun.swun_ehall.data.session
 
 import android.app.Application
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
 import androidx.compose.runtime.getValue
@@ -22,6 +20,7 @@ import cn.edu.swun.swun_ehall.data.http.GyClient
 import cn.edu.swun.swun_ehall.data.http.JwxtClient
 import cn.edu.swun.swun_ehall.data.http.jwxtCurrentWeek
 import cn.edu.swun.swun_ehall.data.http.jwxtKbList
+import cn.edu.swun.swun_ehall.data.http.jwxtTermCalendar
 import cn.edu.swun.swun_ehall.data.http.KtkqClient
 import cn.edu.swun.swun_ehall.data.http.ktkqTokenExpired
 import cn.edu.swun.swun_ehall.data.http.LantuClient
@@ -61,7 +60,6 @@ import cn.edu.swun.swun_ehall.data.http.matchKtkqSlot
 import cn.edu.swun.swun_ehall.data.model.KtkqCourse
 import cn.edu.swun.swun_ehall.data.model.KtkqWeek
 import cn.edu.swun.swun_ehall.data.model.SignActivity
-import cn.edu.swun.swun_ehall.data.model.kWeekdayLabels
 import cn.edu.swun.swun_ehall.data.model.ktkqSlotFromLesson
 import cn.edu.swun.swun_ehall.data.model.slotKey
 import cn.edu.swun.swun_ehall.data.model.XkCourse
@@ -73,8 +71,8 @@ import cn.edu.swun.swun_ehall.data.model.YktPayMethod
 import cn.edu.swun.swun_ehall.data.model.YktPaymentResult
 import cn.edu.swun.swun_ehall.data.model.YktRechargeAccount
 import cn.edu.swun.swun_ehall.data.model.currentSchoolTerm
+import cn.edu.swun.swun_ehall.data.model.normalizeXqm
 import cn.edu.swun.swun_ehall.data.update.UpdateClient
-import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
@@ -102,13 +100,14 @@ class Session(app: Application) : AndroidViewModel(app) {
     private val rs = RsGateway(app)
     private val cas = CasClient()
     private val ehall = EhallClient()
-    private val lantu = LantuClient(File(app.filesDir, "lantu.json"))
+    private val lantu = LantuClient(File(app.filesDir, "lantu.json"), creds)
     private val jwxt = JwxtClient()
     private val ktkqClient = KtkqClient(rs)
     private val gy = GyClient(rs)
     private val yktClient = YktClient(rs)
     private val studentClient = StudentClient(rs)
     private val cookieFile = File(app.filesDir, "cookies.json")
+    private val avatars = AvatarStore(app.filesDir)
 
     var ready by mutableStateOf(true)
     var loggedIn by mutableStateOf(false)
@@ -141,14 +140,17 @@ class Session(app: Application) : AndroidViewModel(app) {
     var curWeek by mutableStateOf(1)
     var totalWeek by mutableStateOf(16)
     var week1Monday by mutableStateOf<java.time.LocalDate?>(null)
+    var selectedScheduleTerm by mutableStateOf(currentSchoolTerm())
+    val termSchedule = mutableStateListOf<Lesson>()
+    var termDefaultWeek by mutableIntStateOf(1)
+    var termTotalWeek by mutableIntStateOf(16)
+    var termWeek1Monday by mutableStateOf<java.time.LocalDate?>(null)
+    var termScheduleError by mutableStateOf<String?>(null)
+    var termScheduleLoaded by mutableStateOf(false)
     var localAvatarPath by mutableStateOf<String?>(null)
     var remoteAvatarPath by mutableStateOf<String?>(null)
     var avatarEpoch by mutableIntStateOf(0)
     var pendingCropPath by mutableStateOf<String?>(null)
-    private val avatarDir = File(app.filesDir, "avatars").apply { if (!exists()) mkdirs() }
-    private val legacyCustomAvatar = File(app.filesDir, "avatar.png")
-    private val legacyRemoteAvatar = File(app.filesDir, "remote_avatar")
-    private val cropSrcFile = File(app.filesDir, "crop_src")
     var credits by mutableStateOf<CreditProgress?>(null)
     var xkPanel by mutableStateOf<Map<String, String>>(emptyMap())
     var xkProfile by mutableStateOf<Map<String, String>>(emptyMap())
@@ -203,8 +205,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                 val got = UpdateClient.latest()
                 withContext(Dispatchers.Main) { latestRelease = got }
             } catch (e: Exception) {
-                if (e is java.util.concurrent.CancellationException) throw e
-                RequestCancellation.check()
+                RequestCancellation.rethrowIfCancelled(e)
             }
         }
     }
@@ -278,8 +279,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                     try {
                         cas.login(user.trim(), pass)
                     } catch (e: Exception) {
-                        if (e is java.util.concurrent.CancellationException) throw e
-                        RequestCancellation.check()
+                        RequestCancellation.rethrowIfCancelled(e)
                         lantu.clear()
                         throw Exception("统一身份登录失败，请重试", e)
                     }
@@ -293,8 +293,7 @@ class Session(app: Application) : AndroidViewModel(app) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (e is java.util.concurrent.CancellationException) throw e
-            RequestCancellation.check()
+            RequestCancellation.rethrowIfCancelled(e)
             if (requests.isCurrent(owner)) {
                 loggedIn = false
                 error = publicError(e)
@@ -336,6 +335,13 @@ class Session(app: Application) : AndroidViewModel(app) {
         curWeek = 1
         totalWeek = 16
         week1Monday = null
+        selectedScheduleTerm = currentSchoolTerm()
+        termSchedule.clear()
+        termDefaultWeek = 1
+        termTotalWeek = 16
+        termWeek1Monday = null
+        termScheduleError = null
+        termScheduleLoaded = false
         pendingCropPath = null
         localAvatarPath = null
         remoteAvatarPath = null
@@ -358,10 +364,10 @@ class Session(app: Application) : AndroidViewModel(app) {
 
     private fun bindTokenCallbacks(id: String) {
         ktkqClient.onToken = { token ->
-            requests.commit { prefs.edit().putString("ktkqToken_" + id, token).apply() }
+            requests.commit { creds.putSecret("ktkqToken_$id", token) }
         }
         gy.onToken = { token ->
-            requests.commit { prefs.edit().putString("gyToken_" + id, token).apply() }
+            requests.commit { creds.putSecret("gyToken_$id", token) }
         }
     }
 
@@ -375,15 +381,15 @@ class Session(app: Application) : AndroidViewModel(app) {
         error = null
         clearAccountData()
         studentId = ""
-        prefs.edit().remove("ktkqToken_" + oldId).remove("gyToken_" + oldId).apply()
+        creds.removeSecret("ktkqToken_$oldId")
+        creds.removeSecret("gyToken_$oldId")
         viewModelScope.launch {
             try {
                 requests.transition(owner) { clearClientSession() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (e is java.util.concurrent.CancellationException) throw e
-                RequestCancellation.check()
+                RequestCancellation.rethrowIfCancelled(e)
                 Log.e("swun", "logout cleanup", e)
             }
         }
@@ -402,11 +408,12 @@ class Session(app: Application) : AndroidViewModel(app) {
     fun removeAccount(id: String) {
         val wasCurrent = id == accounts.currentId || id == studentId
         if (wasCurrent) logout()
-        deleteAccountAvatars(id)
+        avatars.deleteAccount(id)
         schedules.remove(id)
         requests.commit { accounts.remove(id) }
-        prefs.edit().remove("ktkqToken_" + id).remove("gyToken_" + id)
-            .remove("ktkqXnxqdm_" + id).remove("ktkqXnxqmc_" + id).apply()
+        creds.removeSecret("ktkqToken_$id")
+        creds.removeSecret("gyToken_$id")
+        prefs.edit().remove("ktkqXnxqdm_$id").remove("ktkqXnxqmc_$id").apply()
     }
 
     fun todayLessons(): List<Lesson> {
@@ -420,75 +427,171 @@ class Session(app: Application) : AndroidViewModel(app) {
 
     fun weekLessons(week: Int = curWeek): List<Lesson> = schedule.filter { it.inWeek(week) }
 
+    fun isCurrentScheduleTerm(term: SchoolTerm = selectedScheduleTerm): Boolean =
+        term.sameAs(currentSchoolTerm())
+
+    fun activeScheduleLessons(): List<Lesson> =
+        if (isCurrentScheduleTerm()) schedule else termSchedule
+
+    fun activeWeekLessons(week: Int): List<Lesson> =
+        activeScheduleLessons().filter { it.inWeek(week) }
+
+    suspend fun selectScheduleTerm(term: SchoolTerm, forceRefresh: Boolean = false) {
+        val currentTerm = currentSchoolTerm()
+        if (term.sameAs(currentTerm)) {
+            withContext(Dispatchers.Main) {
+                selectedScheduleTerm = currentTerm
+                termScheduleError = null
+            }
+            if (forceRefresh || (!demoMode && schedule.isEmpty())) {
+                refreshSchedule()
+            }
+            return
+        }
+        val normalized = SchoolTerm(term.xnm.trim(), normalizeXqm(term.xqm))
+        if (demoMode) {
+            val (lessons, firstMonday) = DemoData.scheduleFor(normalized)
+            val total = maxOf(16, lessons.maxOfOrNull { it.weeks.length } ?: 16)
+            val firstActive = (1..total).firstOrNull { w -> lessons.any { it.inWeek(w) } } ?: 1
+            withContext(Dispatchers.Main) {
+                selectedScheduleTerm = normalized
+                termSchedule.clear()
+                termSchedule.addAll(lessons)
+                termDefaultWeek = firstActive
+                termTotalWeek = total
+                termWeek1Monday = firstMonday
+                termScheduleError = null
+                termScheduleLoaded = true
+            }
+            return
+        }
+        val account = studentId.ifBlank { accounts.currentId }.ifBlank { creds.username }
+        val cached = withContext(Dispatchers.IO) { schedules.load(account, normalized) }
+        withContext(Dispatchers.Main) {
+            selectedScheduleTerm = normalized
+            termScheduleError = null
+            if (cached != null) {
+                termSchedule.clear()
+                termSchedule.addAll(cached.lessons)
+                termDefaultWeek = cached.week.coerceIn(1, cached.totalWeeks)
+                termTotalWeek = cached.totalWeeks
+                termWeek1Monday = cached.firstMonday
+                termScheduleLoaded = true
+            } else {
+                termSchedule.clear()
+                termDefaultWeek = 1
+                termTotalWeek = 16
+                termWeek1Monday = null
+                termScheduleLoaded = false
+            }
+        }
+        if (cached != null && !forceRefresh) return
+        refreshTermSchedule(normalized)
+    }
+
+    suspend fun refreshTermSchedule(term: SchoolTerm = selectedScheduleTerm) {
+        if (term.sameAs(currentSchoolTerm())) {
+            refreshSchedule()
+            return
+        }
+        if (demoMode) {
+            selectScheduleTerm(term, forceRefresh = true)
+            return
+        }
+        val normalized = SchoolTerm(term.xnm.trim(), normalizeXqm(term.xqm))
+        accountIo("schedule:${normalized.xnm}:${normalized.xqm}") {
+            withContext(Dispatchers.Main) {
+                if (selectedScheduleTerm.sameAs(normalized)) termScheduleError = null
+            }
+            val account = studentId.ifBlank { accounts.currentId }.ifBlank { creds.username }
+            try {
+                val started = System.nanoTime()
+                ensureCas()
+                jwxt.attachCas(cas)
+                jwxt.ensureSession()
+                if (jwxt.portalClosed) error("教务夜间关闭或不在服务时间")
+                val page = jwxt.schedulePage(normalized.xnm, normalized.xqm)
+                val kb = jwxtKbList(page)
+                val lessons = jwxt.lessonsFromKb(kb)
+                val cal = jwxtTermCalendar(page, lessons)
+                val safeTotal = cal.total.coerceIn(1, 100)
+                val safeWeek = cal.week.coerceIn(1, safeTotal)
+                SwunLog.took(started, "历史课表 ${normalized.xnm}-${normalized.xqm} ${lessons.size}门")
+                if (lessons.isNotEmpty()) {
+                    try {
+                        requests.commit {
+                            schedules.save(
+                                account,
+                                CachedSchedule(
+                                    normalized,
+                                    lessons,
+                                    safeWeek,
+                                    safeTotal,
+                                    cal.week1Monday,
+                                    System.currentTimeMillis(),
+                                ),
+                            )
+                        }
+                    } catch (e: Exception) {
+                        RequestCancellation.rethrowIfCancelled(e)
+                        Log.w("swun", "历史课表缓存保存失败", e)
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    if (!selectedScheduleTerm.sameAs(normalized)) return@withContext
+                    termSchedule.clear()
+                    termSchedule.addAll(lessons)
+                    termDefaultWeek = safeWeek
+                    termTotalWeek = safeTotal
+                    termWeek1Monday = cal.week1Monday
+                    termScheduleError = null
+                    termScheduleLoaded = true
+                }
+            } catch (e: Exception) {
+                RequestCancellation.rethrowIfCancelled(e)
+                Log.e("swun", "term schedule ${normalized.xnm}-${normalized.xqm}", e)
+                withContext(Dispatchers.Main) {
+                    if (!selectedScheduleTerm.sameAs(normalized)) return@withContext
+                    termScheduleError = publicError(e)
+                    termScheduleLoaded = true
+                }
+            }
+        }
+    }
+
     fun pickSlot(week: Int, group: List<Lesson>, lesson: Lesson) {
         slotPicks.pick(week, group, lesson)
     }
 
     fun beginAvatarCrop(bytes: java.io.InputStream): Boolean {
-        cropSrcFile.outputStream().use { bytes.copyTo(it) }
-        if (!cropSrcFile.exists() || cropSrcFile.length() < 32) return false
-        pendingCropPath = cropSrcFile.absolutePath
+        val path = avatars.beginCrop(bytes) ?: return false
+        pendingCropPath = path
         return true
     }
 
     fun finishAvatarCrop() {
         pendingCropPath = null
-        if (cropSrcFile.exists()) cropSrcFile.delete()
+        avatars.finishCrop()
     }
 
     fun setLocalAvatar(bytes: ByteArray) {
-        val file = customAvatarFile()
-        file.parentFile?.mkdirs()
-        file.writeBytes(bytes)
-        localAvatarPath = file.absolutePath
+        localAvatarPath = avatars.saveLocal(currentAccountId(), bytes)
         avatarEpoch++
     }
 
     fun clearLocalAvatar() {
-        val file = customAvatarFile()
-        if (file.exists()) file.delete()
+        avatars.clearLocal(currentAccountId())
         localAvatarPath = null
         avatarEpoch++
     }
 
-    private fun accountKey(id: String = studentId.ifBlank { accounts.currentId }): String {
-        val raw = id.trim().ifBlank { "default" }
-        return raw.replace(Regex("[^0-9A-Za-z._-]"), "_")
-    }
-
-    private fun customAvatarFile(id: String = accountKey()) = File(avatarDir, "$id.png")
-
-    private fun remoteAvatarFileFor(id: String = accountKey()) = File(avatarDir, "$id.remote")
+    private fun currentAccountId(): String = studentId.ifBlank { accounts.currentId }
 
     private fun bindAvatars(id: String) {
-        val key = accountKey(id)
-        migrateLegacyAvatars(key)
-        val custom = customAvatarFile(key)
-        val remote = remoteAvatarFileFor(key)
-        localAvatarPath = custom.takeIf { it.exists() && it.length() > 32 }?.absolutePath
-        remoteAvatarPath = remote.takeIf { it.exists() && it.length() > 32 }?.absolutePath
+        val paths = avatars.bind(id)
+        localAvatarPath = paths.localPath
+        remoteAvatarPath = paths.remotePath
         avatarEpoch++
-    }
-
-    private fun migrateLegacyAvatars(key: String) {
-        val custom = customAvatarFile(key)
-        if (!custom.exists() && legacyCustomAvatar.exists()) {
-            custom.parentFile?.mkdirs()
-            legacyCustomAvatar.copyTo(custom, overwrite = false)
-            legacyCustomAvatar.delete()
-        }
-        val remote = remoteAvatarFileFor(key)
-        if (!remote.exists() && legacyRemoteAvatar.exists()) {
-            remote.parentFile?.mkdirs()
-            legacyRemoteAvatar.copyTo(remote, overwrite = false)
-            legacyRemoteAvatar.delete()
-        }
-    }
-
-    private fun deleteAccountAvatars(id: String) {
-        val key = accountKey(id)
-        customAvatarFile(key).delete()
-        remoteAvatarFileFor(key).delete()
     }
 
     suspend fun refreshSchedule() {
@@ -532,13 +635,11 @@ class Session(app: Application) : AndroidViewModel(app) {
                         )
                     }
                 } catch (e: Exception) {
-                    if (e is java.util.concurrent.CancellationException) throw e
-                    RequestCancellation.check()
+                    RequestCancellation.rethrowIfCancelled(e)
                     Log.w("swun", "课表教务补充失败，保留 Lantu 课表", e)
                 }
             } catch (e: Exception) {
-                if (e is java.util.concurrent.CancellationException) throw e
-                RequestCancellation.check()
+                RequestCancellation.rethrowIfCancelled(e)
                 Log.e("swun", "schedule", e)
                 var failure = e
                 if (lantuLessons.isEmpty()) {
@@ -565,8 +666,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                         SwunLog.took(started, "课表教务回退完成 ${lessons.size}门")
                         return@accountIo
                     } catch (fallback: Exception) {
-                        if (fallback is java.util.concurrent.CancellationException) throw fallback
-                        RequestCancellation.check()
+                        RequestCancellation.rethrowIfCancelled(fallback)
                         Log.e("swun", "schedule fallback", fallback)
                         failure = fallback
                     }
@@ -596,8 +696,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                     grades.addAll(items)
                 }
             } catch (e: Exception) {
-                if (e is java.util.concurrent.CancellationException) throw e
-                RequestCancellation.check()
+                RequestCancellation.rethrowIfCancelled(e)
                 Log.e("swun", "grades", e)
                 withContext(Dispatchers.Main) { loadHint = publicError(e) }
             }
@@ -619,8 +718,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                 }
                 withContext(Dispatchers.Main) { schoolCalendar = value }
             } catch (e: Exception) {
-                if (e is java.util.concurrent.CancellationException) throw e
-                RequestCancellation.check()
+                RequestCancellation.rethrowIfCancelled(e)
                 Log.e("swun", "calendar", e)
                 withContext(Dispatchers.Main) { calendarError = publicError(e) }
             }
@@ -643,8 +741,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                     exams.addAll(items)
                 }
             } catch (e: Exception) {
-                if (e is java.util.concurrent.CancellationException) throw e
-                RequestCancellation.check()
+                RequestCancellation.rethrowIfCancelled(e)
                 Log.e("swun", "exams", e)
                 withContext(Dispatchers.Main) { loadHint = publicError(e) }
             }
@@ -663,8 +760,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                 val p = jwxt.creditFromGrades(snapshot)
                 withContext(Dispatchers.Main) { credits = p }
             } catch (e: Exception) {
-                if (e is java.util.concurrent.CancellationException) throw e
-                RequestCancellation.check()
+                RequestCancellation.rethrowIfCancelled(e)
                 Log.e("swun", "credits", e)
                 withContext(Dispatchers.Main) { loadHint = publicError(e) }
             }
@@ -692,8 +788,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                     xkError = null
                 }
             } catch (e: Exception) {
-                if (e is java.util.concurrent.CancellationException) throw e
-                RequestCancellation.check()
+                RequestCancellation.rethrowIfCancelled(e)
                 Log.e("swun", "xk", e)
                 withContext(Dispatchers.Main) { xkError = publicError(e) }
             }
@@ -719,8 +814,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                     xkCourses.addAll(list)
                 }
             } catch (e: Exception) {
-                if (e is java.util.concurrent.CancellationException) throw e
-                RequestCancellation.check()
+                RequestCancellation.rethrowIfCancelled(e)
                 Log.e("swun", "xk courses", e)
                 withContext(Dispatchers.Main) { xkError = publicError(e) }
             }
@@ -785,8 +879,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                     info.optJSONObject("userLoginInfo")?.let { lantu.userLogin = it }
                 }
             } catch (e: Exception) {
-                if (e is java.util.concurrent.CancellationException) throw e
-                RequestCancellation.check()
+                RequestCancellation.rethrowIfCancelled(e)
                 Log.e("swun", "profile lantu", e)
             }
             var next = if (lantu.isLoggedIn) lantu.profile() else Profile(studentId = studentId)
@@ -794,8 +887,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                 ensureCas()
                 next = next.merge(ehall.profile(cas))
             } catch (e: Exception) {
-                if (e is java.util.concurrent.CancellationException) throw e
-                RequestCancellation.check()
+                RequestCancellation.rethrowIfCancelled(e)
                 Log.e("swun", "profile ehall", e)
             }
             withContext(Dispatchers.Main) {
@@ -823,8 +915,8 @@ class Session(app: Application) : AndroidViewModel(app) {
                 teachers.fillFromKtkq(items, week.week)
                 val patched = teachers.apply(schedule.toList())
                 requests.commit {
+                    creds.putSecret(ktkqTokenKey(), ktkqClient.token.orEmpty())
                     prefs.edit()
-                        .putString(ktkqTokenKey(), ktkqClient.token.orEmpty())
                         .putString(ktkqTermKey(), ktkqClient.knownXnxqdm)
                         .putString(ktkqTermNameKey(), week.xnxqmc)
                         .apply()
@@ -838,8 +930,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                     }
                 }
             } catch (e: Exception) {
-                if (e is java.util.concurrent.CancellationException) throw e
-                RequestCancellation.check()
+                RequestCancellation.rethrowIfCancelled(e)
                 Log.e("swun", "ktkq", e)
                 withContext(Dispatchers.Main) { ktkqError = publicError(e) }
             }
@@ -917,8 +1008,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.Main) { yktBalance = bal }
                 }
             } catch (e: Exception) {
-                if (e is java.util.concurrent.CancellationException) throw e
-                RequestCancellation.check()
+                RequestCancellation.rethrowIfCancelled(e)
             }
             try {
                 ensureCas()
@@ -933,8 +1023,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                         yktQrUpdatedAt = System.currentTimeMillis()
                     }
                 } catch (e: Exception) {
-                    if (e is java.util.concurrent.CancellationException) throw e
-                    RequestCancellation.check()
+                    RequestCancellation.rethrowIfCancelled(e)
                     Log.e("swun", "ykt qr", e)
                     lastErr = publicError(e)
                     withContext(Dispatchers.Main) {
@@ -950,8 +1039,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                         val bal = yktClient.fetchBalance(sid, school)
                         if (bal != null) withContext(Dispatchers.Main) { yktBalance = bal }
                     } catch (e: Exception) {
-                        if (e is java.util.concurrent.CancellationException) throw e
-                        RequestCancellation.check()
+                        RequestCancellation.rethrowIfCancelled(e)
                         Log.e("swun", "ykt bal", e)
                     }
                     try {
@@ -962,8 +1050,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                             yktBills.addAll(bills)
                         }
                     } catch (e: Exception) {
-                        if (e is java.util.concurrent.CancellationException) throw e
-                        RequestCancellation.check()
+                        RequestCancellation.rethrowIfCancelled(e)
                         Log.e("swun", "ykt bills", e)
                         lastErr = lastErr ?: publicError(e)
                     }
@@ -972,8 +1059,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                 }
                 if (lastErr != null) withContext(Dispatchers.Main) { yktError = lastErr; loadHint = lastErr }
             } catch (e: Exception) {
-                if (e is java.util.concurrent.CancellationException) throw e
-                RequestCancellation.check()
+                RequestCancellation.rethrowIfCancelled(e)
                 Log.e("swun", "ykt", e)
                 withContext(Dispatchers.Main) {
                     yktError = publicError(e)
@@ -1000,8 +1086,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                     yktError = null
                 }
             } catch (e: Exception) {
-                if (e is java.util.concurrent.CancellationException) throw e
-                RequestCancellation.check()
+                RequestCancellation.rethrowIfCancelled(e)
                 Log.e("swun", "ykt qr refresh", e)
                 withContext(Dispatchers.Main) {
                     yktQr = null
@@ -1029,8 +1114,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                     yktError = null
                 }
             } catch (e: Exception) {
-                if (e is java.util.concurrent.CancellationException) throw e
-                RequestCancellation.check()
+                RequestCancellation.rethrowIfCancelled(e)
                 Log.e("swun", "ykt ledger", e)
                 withContext(Dispatchers.Main) { yktError = publicError(e) }
             }
@@ -1136,8 +1220,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                 val snapshot = withStudentSession { readLeaveSnapshot() }
                 withContext(Dispatchers.Main) { applyLeaveSnapshot(snapshot) }
             } catch (e: Exception) {
-                if (e is java.util.concurrent.CancellationException) throw e
-                RequestCancellation.check()
+                RequestCancellation.rethrowIfCancelled(e)
                 Log.e("swun", "leave", e)
                 withContext(Dispatchers.Main) { leaveError = publicError(e) }
             }
@@ -1200,7 +1283,7 @@ class Session(app: Application) : AndroidViewModel(app) {
     suspend fun uploadLeaveImage(uri: Uri): String {
         if (demoMode) return "https://example.invalid/demo-proof.jpg"
         return accountIo {
-            val upload = prepareLeaveImage(uri)
+            val upload = LeaveImagePreparer.prepare(getApplication<Application>().contentResolver, uri)
             withStudentSession { studentClient.uploadImage(upload.bytes, upload.mimeType, upload.fileName) }
         }
     }
@@ -1226,8 +1309,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                     clockError = null
                 }
             } catch (e: Exception) {
-                if (e is java.util.concurrent.CancellationException) throw e
-                RequestCancellation.check()
+                RequestCancellation.rethrowIfCancelled(e)
                 Log.e("swun", "clock", e)
                 withContext(Dispatchers.Main) { clockError = publicError(e) }
             }
@@ -1313,101 +1395,21 @@ class Session(app: Application) : AndroidViewModel(app) {
             try {
                 refreshKtkq(force = true)
             } catch (e: Exception) {
-                if (e is java.util.concurrent.CancellationException) throw e
-                RequestCancellation.check()
+                RequestCancellation.rethrowIfCancelled(e)
             }
         }
-        val targets = fenceProbeTargets(slot)
+        val targets = FenceProbe.selectTargets(slot, ktkq.toList(), schedule.toList(), ktkqWeekNum)
         if (targets.isEmpty()) return "课堂考勤没有课班号，无法向服务器预检"
         if (demoMode) return "示例模式不请求服务器"
         val mapFix = try {
             locateCampus()
         } catch (e: Exception) {
-            if (e is java.util.concurrent.CancellationException) throw e
+            RequestCancellation.rethrowIfCancelled(e)
             null
         }
         return accountIo {
             ensureKtkq()
-            targets.joinToString("\n") { item -> probeFencePoint(item, mapFix) }
-        }
-    }
-
-    private fun fenceProbeTargets(slot: SignActivity?): List<SignActivity> {
-        if (slot != null && CampusFences.forRoom(slot.classroom) != null &&
-            slot.teachClassId.isNotBlank() && slot.scheduleId.isNotBlank()
-        ) {
-            return listOf(slot)
-        }
-        val byFence = linkedMapOf<String, SignActivity>()
-        fun keep(item: SignActivity) {
-            if (item.teachClassId.isBlank() || item.scheduleId.isBlank()) return
-            val fence = CampusFences.forRoom(item.classroom) ?: return
-            byFence.putIfAbsent(fence.name, item)
-        }
-        ktkq.forEach { keep(it) }
-        for (lesson in schedule) {
-            val fence = CampusFences.forRoom(lesson.room) ?: continue
-            if (fence.name in byFence) continue
-            val donor = ktkq.firstOrNull {
-                TeacherCache.normKc(it.course) == TeacherCache.normKc(lesson.name) &&
-                    it.teachClassId.isNotBlank() && it.scheduleId.isNotBlank()
-            } ?: continue
-            keep(
-                donor.copy(
-                    classroom = lesson.room,
-                    weekDay = lesson.weekday,
-                    startNode = lesson.start,
-                    endNode = lesson.end,
-                    week = ktkqWeekNum,
-                ),
-            )
-        }
-        return byFence.values.toList()
-    }
-
-    private fun probeFencePoint(item: SignActivity, mapFix: GeoFix?): String {
-        val fence = CampusFences.forRoom(item.classroom) ?: return item.classroom
-        val (lat, lng) = fence.randomInside()
-        val week = item.week.takeIf { it > 0 } ?: ktkqWeekNum
-        val day = if (item.weekDay in 1..7) item.weekDay else 1
-        val activityId = item.activityId.takeIf { it.isNotBlank() && !it.contains("|") }.orEmpty()
-        return try {
-            fun checkAt(pointLat: Double, pointLng: Double) = ktkqClient.checkAllowSign(
-                teachClassId = item.teachClassId,
-                scheduleId = item.scheduleId,
-                week = week,
-                weekDay = day,
-                startNode = item.startNode.coerceAtLeast(1),
-                endNode = item.endNode.coerceAtLeast(item.startNode.coerceAtLeast(1)),
-                activityId = activityId,
-                lat = pointLat,
-                lng = pointLng,
-            )
-            fun summary(r: org.json.JSONObject): String {
-                val data = r.opt("data")
-                val status = (data as? org.json.JSONObject)?.optString("status").orEmpty()
-                val label = when (status) {
-                    "IS_ALLOW" -> "在范围内"
-                    "NOT_IN_SCOPE" -> "不在范围"
-                    else -> "判定未知"
-                }
-                return "$label code=${r.opt("code")} msg=${r.optString("msg")} data=${data?.toString()?.take(300) ?: "null"}"
-            }
-            val raw = checkAt(lat, lng)
-            val converted = Geo.wgs84ToGcj02(lat, lng)
-            val shifted = checkAt(converted.first, converted.second)
-            val deviceCheck = mapFix?.let { fix ->
-                val wgs = Geo.gcj02ToWgs84(fix.latitude, fix.longitude)
-                val amapResult = checkAt(fix.latitude, fix.longitude)
-                val wgsResult = checkAt(wgs.first, wgs.second)
-                "；高德原值 ${"%.6f".format(fix.latitude)}, ${"%.6f".format(fix.longitude)} ${summary(amapResult)}；反算WGS-84 ${"%.6f".format(wgs.first)}, ${"%.6f".format(wgs.second)} ${summary(wgsResult)}"
-            }.orEmpty()
-            val whenText = if (day in 1..7) kWeekdayLabels[day] else ""
-            "${item.classroom} ${item.course} $whenText 围栏原值 ${"%.6f".format(lat)}, ${"%.6f".format(lng)} ${summary(raw)}；转GCJ-02 ${"%.6f".format(converted.first)}, ${"%.6f".format(converted.second)} ${summary(shifted)}$deviceCheck"
-        } catch (e: Exception) {
-            if (e is java.util.concurrent.CancellationException) throw e
-            RequestCancellation.check()
-            "${item.classroom} 预检失败 ${e.message?.removePrefix("Exception: ").orEmpty()}"
+            targets.joinToString("\n") { item -> FenceProbe.probe(ktkqClient, item, ktkqWeekNum, mapFix) }
         }
     }
 
@@ -1453,8 +1455,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                     clockRecords.addAll(rec)
                 }
             } catch (e: Exception) {
-                if (e is java.util.concurrent.CancellationException) throw e
-                RequestCancellation.check()
+                RequestCancellation.rethrowIfCancelled(e)
             }
             out
         }
@@ -1470,7 +1471,10 @@ class Session(app: Application) : AndroidViewModel(app) {
     private fun restoreFromDisk() {
         if (prefs.getBoolean("loggedOut", false)) return
         try {
-            if (cookieFile.exists()) CampusHttp.importCookies(cookieFile.readText())
+            if (cookieFile.exists()) {
+                val rawCookies = creds.unprotect(cookieFile.readText())
+                if (rawCookies.isNotBlank()) CampusHttp.importCookies(rawCookies)
+            }
             if (!lantu.restoreLocal()) return
             applyLantu()
             restoreCachedSchedule()
@@ -1478,8 +1482,7 @@ class Session(app: Application) : AndroidViewModel(app) {
             demoMode = false
             requests.launch("startup") { refreshLiveData() }
         } catch (e: Exception) {
-            if (e is java.util.concurrent.CancellationException) throw e
-            RequestCancellation.check()
+            RequestCancellation.rethrowIfCancelled(e)
             Log.e("swun", "restore", e)
         }
     }
@@ -1551,8 +1554,7 @@ class Session(app: Application) : AndroidViewModel(app) {
                 )
             }
         } catch (e: Exception) {
-            if (e is java.util.concurrent.CancellationException) throw e
-            RequestCancellation.check()
+            RequestCancellation.rethrowIfCancelled(e)
             Log.w("swun", "课表缓存保存失败", e)
         }
     }
@@ -1564,28 +1566,23 @@ class Session(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun fetchRemoteAvatar(url: String) {
-        val owner = accountKey()
-        val file = remoteAvatarFileFor(owner)
-        try {
-            val req = okhttp3.Request.Builder().url(url).header("Accept", "image/*").build()
-            val ok = CampusHttp.imageClient.newCall(req).execute().use { r ->
-                if (r.code !in 200..399) return@use false
-                val bytes = r.body?.bytes() ?: return@use false
-                if (bytes.size < 64) return@use false
-                file.parentFile?.mkdirs()
-                requests.commit { file.writeBytes(bytes) }
-                true
-            }
-            if (!ok) return
-            withContext(Dispatchers.Main) {
-                if (accountKey() != owner) return@withContext
-                remoteAvatarPath = file.absolutePath
-                avatarEpoch++
-            }
-        } catch (e: Exception) {
-            if (e is java.util.concurrent.CancellationException) throw e
-            RequestCancellation.check()
-            Log.e("swun", "avatar", e)
+        val fetched = avatars.fetchRemote(currentAccountId(), url) { write -> requests.commit(write) }
+            ?: return
+        val (owner, path) = fetched
+        withContext(Dispatchers.Main) {
+            if (avatars.accountKey(currentAccountId()) != owner) return@withContext
+            remoteAvatarPath = path
+            avatarEpoch++
+        }
+    }
+
+    private fun writeCookieFileLocked() {
+        val protected = creds.protect(CampusHttp.exportCookies())
+        val tmp = File(cookieFile.parentFile, "${cookieFile.name}.tmp")
+        tmp.writeText(protected)
+        if (!tmp.renameTo(cookieFile)) {
+            cookieFile.writeText(protected)
+            tmp.delete()
         }
     }
 
@@ -1593,7 +1590,7 @@ class Session(app: Application) : AndroidViewModel(app) {
         creds.username = user
         creds.password = pass
         accounts.upsert(user, lantu.profile().name, pass)
-        cookieFile.writeText(CampusHttp.exportCookies())
+        writeCookieFileLocked()
         prefs.edit().putBoolean("loggedOut", false).commit()
     }
 
@@ -1604,7 +1601,7 @@ class Session(app: Application) : AndroidViewModel(app) {
         val pwd = accounts.password(id).ifBlank { creds.password }
         if (id.isBlank() || pwd.isBlank()) error("统一身份已过期，请重新登录")
         cas.login(id, pwd)
-        requests.commit { cookieFile.writeText(CampusHttp.exportCookies()) }
+        requests.commit { writeCookieFileLocked() }
     }
 
     private fun <T> withLantuSession(block: () -> T): T = synchronized(lantuLock) {
@@ -1631,7 +1628,7 @@ class Session(app: Application) : AndroidViewModel(app) {
         ensureCas()
         ktkqClient.attachCas(cas)
         if (ktkqClient.token.isNullOrEmpty()) {
-            val saved = prefs.getString(ktkqTokenKey(), "").orEmpty()
+            val saved = creds.getSecret(ktkqTokenKey())
             if (saved.length > 16 && !ktkqTokenExpired(saved)) ktkqClient.token = saved
             ktkqClient.knownXnxqdm = prefs.getString(ktkqTermKey(), "").orEmpty()
             ktkqClient.knownXnxqmc = prefs.getString(ktkqTermNameKey(), "").orEmpty()
@@ -1639,7 +1636,7 @@ class Session(app: Application) : AndroidViewModel(app) {
         if (ktkqClient.token.isNullOrEmpty()) {
             ktkqClient.loginWithCas(cas)
             requests.commit {
-                prefs.edit().putString(ktkqTokenKey(), ktkqClient.token.orEmpty()).apply()
+                creds.putSecret(ktkqTokenKey(), ktkqClient.token.orEmpty())
             }
         }
     }
@@ -1652,7 +1649,7 @@ class Session(app: Application) : AndroidViewModel(app) {
         gy.attachCas(cas)
         gy.username = studentId.ifEmpty { gy.username }
         if (gy.token.isNullOrEmpty()) {
-            val saved = prefs.getString(gyTokenKey(), "").orEmpty()
+            val saved = creds.getSecret(gyTokenKey())
             if (saved.length > 8) gy.token = saved
         }
         if (gy.token.isNullOrEmpty()) gy.loginWithCas(cas)
@@ -1704,77 +1701,13 @@ class Session(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private data class LeaveUpload(
-        val bytes: ByteArray,
-        val mimeType: String,
-        val fileName: String,
-    )
-
-    private fun prepareLeaveImage(uri: Uri): LeaveUpload {
-        val resolver = getApplication<Application>().contentResolver
-        val original = resolver.openInputStream(uri)?.use { it.readBytes() } ?: error("无法读取图片")
-        if (original.size > 10 * 1024 * 1024) error("单张图片不能超过 10 MB")
-        val declared = resolver.getType(uri).orEmpty().lowercase()
-        if (declared.isNotEmpty() && declared !in setOf("image/jpeg", "image/jpg", "image/png")) {
-            error("证明材料仅支持 JPG 或 PNG")
-        }
-        val baseName = uri.lastPathSegment?.substringAfterLast('/')?.takeLast(80)
-            ?.replace(Regex("[^0-9A-Za-z._-]"), "_")
-            ?.takeIf { it.isNotBlank() }
-            ?: "leave_${System.currentTimeMillis()}.jpg"
-        if (original.size <= 900 * 1024) {
-            val mime = declared.ifBlank { "image/jpeg" }
-            return LeaveUpload(original, mime, baseName)
-        }
-        val bitmap = BitmapFactory.decodeByteArray(original, 0, original.size) ?: error("图片解码失败")
-        val maxSide = maxOf(bitmap.width, bitmap.height)
-        val scaled = if (maxSide > 2160) {
-            val ratio = 2160.0 / maxSide
-            Bitmap.createScaledBitmap(
-                bitmap,
-                (bitmap.width * ratio).toInt().coerceAtLeast(1),
-                (bitmap.height * ratio).toInt().coerceAtLeast(1),
-                true,
-            )
-        } else bitmap
-        var result = ByteArray(0)
-        for (quality in listOf(88, 80, 72, 64, 56, 48)) {
-            val output = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, quality, output)
-            result = output.toByteArray()
-            if (result.size <= 900 * 1024) break
-        }
-        if (scaled !== bitmap) scaled.recycle()
-        bitmap.recycle()
-        if (result.isEmpty()) error("图片压缩失败")
-        return LeaveUpload(result, "image/jpeg", baseName.substringBeforeLast('.', baseName) + ".jpg")
-    }
-
     private fun persistCookieFile() {
         try {
-            requests.commit { cookieFile.writeText(CampusHttp.exportCookies()) }
+            requests.commit { writeCookieFileLocked() }
         } catch (e: Exception) {
-            if (e is java.util.concurrent.CancellationException) throw e
-            RequestCancellation.check()
+            RequestCancellation.rethrowIfCancelled(e)
         }
     }
 
-    private fun publicError(e: Exception): String {
-        val raw = e.message
-            ?.removePrefix("Exception: ")
-            ?.removePrefix("java.lang.Exception: ")
-            ?.trim()
-            .orEmpty()
-        val lower = raw.lowercase()
-        return when {
-            raw.isBlank() -> "请求失败，请稍后重试"
-            "failed to fetch" in lower || "network request failed" in lower -> "网络连接失败，请稍后重试"
-            "unable to resolve host" in lower || "unknownhost" in lower -> "当前网络无法连接学校服务"
-            "timeout" in lower || "timed out" in lower -> "请求超时，请稍后重试"
-            "connection refused" in lower || "connect failed" in lower -> "学校服务暂时无法连接"
-            raw.startsWith("<html", ignoreCase = true) || raw.startsWith("<!doctype", ignoreCase = true) ->
-                "学校服务返回异常，请稍后重试"
-            else -> raw
-        }
-    }
+    private fun publicError(e: Exception): String = formatPublicError(e)
 }

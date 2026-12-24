@@ -34,7 +34,7 @@ import cn.edu.swun.swun_ehall.ui.home.HomeScreen
 import cn.edu.swun.swun_ehall.ui.mine.MineScreen
 import cn.edu.swun.swun_ehall.ui.schedule.LessonDetailsSheet
 import cn.edu.swun.swun_ehall.ui.schedule.ScheduleScreen
-import cn.edu.swun.swun_ehall.ui.schedule.mondayOfSchoolWeek
+import java.time.LocalDate
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -50,14 +50,14 @@ private data class MainDestination(
     val icon: ImageVector,
 )
 
-private data class LessonSelection(val lesson: Lesson, val week: Int)
+private data class LessonSelection(val lesson: Lesson, val week: Int, val date: LocalDate?)
 
 @Composable
 fun MainShell(session: Session, nav: NavHostController) {
     var index by rememberSaveable { mutableIntStateOf(0) }
     var selection by remember { mutableStateOf<LessonSelection?>(null) }
-    fun showLesson(lesson: Lesson, week: Int) {
-        selection = LessonSelection(lesson, week)
+    fun showLesson(lesson: Lesson, week: Int, date: LocalDate?) {
+        selection = LessonSelection(lesson, week, date)
     }
 
     val items = listOf(
@@ -70,7 +70,7 @@ fun MainShell(session: Session, nav: NavHostController) {
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (index) {
-                0 -> HomeScreen(session, nav, onLessonTap = { showLesson(it, session.curWeek) })
+                0 -> HomeScreen(session, nav, onLessonTap = { showLesson(it, session.curWeek, LocalDate.now()) })
                 1 -> ScheduleScreen(session, onLessonTap = ::showLesson)
                 2 -> GradesScreen(session)
                 else -> MineScreen(session, nav)
@@ -82,12 +82,11 @@ fun MainShell(session: Session, nav: NavHostController) {
             onSelected = { index = it },
         )
     }
-    selection?.let { (lesson, week) ->
-        val monday = mondayOfSchoolWeek(week, session.curWeek, session.week1Monday)
+    selection?.let { (lesson, week, date) ->
         LessonDetailsSheet(
             lesson = lesson,
             week = week,
-            date = monday.plusDays((lesson.weekday - 1).toLong()),
+            date = date,
             onDismiss = { selection = null },
         )
     }

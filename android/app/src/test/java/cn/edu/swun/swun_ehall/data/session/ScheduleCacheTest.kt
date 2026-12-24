@@ -65,4 +65,34 @@ class ScheduleCacheTest {
         cache.remove("student-a")
         assertTrue(directory.listFiles().orEmpty().none { it.extension == "json" })
     }
+
+    @Test fun multipleSemestersCoexistForSameAccountAndAreRemovedTogether() {
+        val cache = ScheduleCache(File(temp.root, "multi"))
+        val fall = CachedSchedule(
+            SchoolTerm("2025", "3"),
+            listOf(lesson),
+            week = 1,
+            totalWeeks = 18,
+            firstMonday = LocalDate.of(2025, 9, 1),
+            updatedAt = 100L,
+        )
+        val spring = CachedSchedule(
+            SchoolTerm("2025", "12"),
+            listOf(lesson.copy(name = "春季课程")),
+            week = 2,
+            totalWeeks = 16,
+            firstMonday = LocalDate.of(2026, 3, 2),
+            updatedAt = 200L,
+        )
+
+        cache.save("student-a", fall)
+        cache.save("student-a", spring)
+
+        assertEquals(fall, cache.load("student-a", SchoolTerm("2025", "3")))
+        assertEquals(spring, cache.load("student-a", SchoolTerm("2025", "12")))
+
+        cache.remove("student-a")
+        assertNull(cache.load("student-a", SchoolTerm("2025", "3")))
+        assertNull(cache.load("student-a", SchoolTerm("2025", "12")))
+    }
 }

@@ -18,7 +18,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
+import cn.edu.swun.swun_ehall.data.model.nearestUpcomingExam
+import cn.edu.swun.swun_ehall.data.model.sortExams
 import cn.edu.swun.swun_ehall.data.session.Session
 import cn.edu.swun.swun_ehall.ui.common.BackNav
 import cn.edu.swun.swun_ehall.ui.common.FeatureBottomSpace
@@ -74,16 +77,28 @@ fun ExamsScreen(session: Session, nav: NavHostController) {
                     action = { TextButton("重新加载", { scope.launch { refresh() } }) },
                 )
                 else -> {
-                    val nearest = session.exams.first()
-                    FeatureInlineNotice(
-                        title = "最近考试 · ${nearest.name}",
-                        summary = listOf(nearest.time, nearest.place).filter { it.isNotBlank() }.joinToString(" · "),
-                        modifier = Modifier.padding(top = 10.dp),
-                    )
-                    FeatureSection("本学期考试 · ${session.exams.size} 场")
+                    val now = java.time.LocalDateTime.now()
+                    val sorted = remember(session.exams.toList()) { sortExams(session.exams, now) }
+                    val nearest = remember(sorted) { nearestUpcomingExam(sorted, now) }
+                    if (nearest != null) {
+                        FeatureInlineNotice(
+                            title = "最近考试 · ${nearest.name}",
+                            summary = listOf(nearest.time, nearest.place).filter { it.isNotBlank() }.joinToString(" · "),
+                            modifier = Modifier.padding(top = 10.dp),
+                        )
+                    } else {
+                        FeatureInlineNotice(
+                            title = "本学期考试已全部结束",
+                            summary = "共 ${sorted.size} 场考试",
+                            modifier = Modifier.padding(top = 10.dp),
+                        )
+                    }
+                    FeatureSection("本学期考试 · ${sorted.size} 场")
                     Card(modifier = Modifier.fillMaxWidth()) {
-                        session.exams.forEachIndexed { i, e ->
+                        sorted.forEachIndexed { i, e ->
                             if (i > 0) HorizontalDivider(modifier = Modifier.padding(start = 19.dp))
+                            val isNearest = e == nearest
+                            val ended = e.isEnded(now)
                             Row(
                                 Modifier.fillMaxWidth().padding(vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -92,14 +107,23 @@ fun ExamsScreen(session: Session, nav: NavHostController) {
                                     Modifier
                                         .width(3.dp)
                                         .height(72.dp)
-                                        .background(if (i == 0) cs.primary else cs.outline),
+                                        .background(if (isNearest) cs.primary else cs.outline),
                                 )
                                 Column(Modifier.weight(1f).padding(horizontal = 14.dp, vertical = 11.dp)) {
-                                    Text(e.name)
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            e.name,
+                                            color = if (ended) cs.onSurfaceVariantSummary else cs.onBackground,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (ended) {
+                                            Text("已结束", color = cs.onSurfaceVariantSummary, fontSize = 12.sp)
+                                        }
+                                    }
                                     if (e.time.isNotEmpty()) Text(e.time, color = cs.onSurfaceVariantSummary)
                                     Row(Modifier.fillMaxWidth()) {
                                         if (e.place.isNotEmpty()) Text(e.place, color = cs.onSurfaceVariantSummary, modifier = Modifier.weight(1f))
-                                        if (e.seat.isNotEmpty()) Text("座位 ${e.seat}", color = if (i == 0) cs.primary else cs.onSurfaceVariantSummary)
+                                        if (e.seat.isNotEmpty()) Text("座位 ${e.seat}", color = if (isNearest) cs.primary else cs.onSurfaceVariantSummary)
                                     }
                                 }
                             }

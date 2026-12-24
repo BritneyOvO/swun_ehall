@@ -6,6 +6,8 @@ import androidx.core.content.FileProvider
 import cn.edu.swun.swun_ehall.data.http.CampusHttp
 import cn.edu.swun.swun_ehall.data.model.AppRelease
 import java.io.File
+import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import org.json.JSONObject
 
@@ -14,13 +16,16 @@ const val K_GITHUB_LATEST = "https://api.github.com/repos/$K_GITHUB_REPO/release
 
 object UpdateClient {
     fun latest(): AppRelease? {
-        val r = CampusHttp.get(
-            K_GITHUB_LATEST,
-            mapOf("Accept" to "application/vnd.github+json", "User-Agent" to "swun-ehall"),
-        )
-        val text = CampusHttp.text(r)
-        if (r.code != 200) error("检查更新失败 HTTP ${r.code}")
-        return parse(JSONObject(text))
+        val req = Request.Builder()
+            .url(K_GITHUB_LATEST)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "swun-ehall")
+            .build()
+        CampusHttp.externalClient.newCall(req).execute().use { r ->
+            val text = r.body?.string().orEmpty()
+            if (r.code != 200) error("检查更新失败 HTTP ${r.code}")
+            return parse(JSONObject(text))
+        }
     }
 
     fun parse(raw: JSONObject): AppRelease? {
@@ -68,10 +73,42 @@ object UpdateClient {
         )
     }
 
-    fun apkFile(context: Context, version: String): File {
+    fun isTrustedReleaseUrl(url: String): Boolean {
+        val parsed = url.trim().toHttpUrlOrNull() ?: return false
+        if (!parsed.isHttps) return false
+        val host = parsed.host.lowercase()
+        return host == "github.com" ||
+            host == "api.github.com" ||
+            host == "githubusercontent.com" ||
+            host.endsWith(".githubusercontent.com")
+    }
+
+    fun updateDir(context: Context): File {
         val dir = File(context.filesDir, "update")
         if (!dir.exists()) dir.mkdirs()
-        return File(dir, "swun_ehall-$version.apk")
+        return dir
+    }
+
+    fun apkFile(context: Context, version: String): File {
+        val safeVersion = version.trim().replace(Regex("[^0-9A-Za-z._-]"), "_").ifBlank { "latest" }
+        return File(updateDir(context), "swun_ehall-$safeVersion.apk")
+    }
+
+    fun resolveSafeApk(context: Context, rawPath: String): File? =
+        resolveSafeApkInDir(updateDir(context), rawPath)
+
+    internal fun resolveSafeApkInDir(updateDir: File, rawPath: String): File? {
+        if (rawPath.isBlank()) return null
+        return try {
+            val base = updateDir.canonicalFile
+            val candidate = File(rawPath).canonicalFile
+            val basePrefix = base.path.trimEnd(File.separatorChar) + File.separatorChar
+            if (!candidate.path.startsWith(basePrefix)) return null
+            if (!candidate.isFile || !candidate.name.endsWith(".apk", ignoreCase = true)) return null
+            candidate
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun cached(context: Context, rel: AppRelease): File? {
@@ -79,9 +116,16 @@ object UpdateClient {
         return if (f.exists() && f.length() > 1024 * 1024) f else null
     }
 
-    fun download(context: Context, rel: AppRelease, onProgress: (Float) -> Unit): File {
+    fun download(
+        context: Context,
+        rel: AppRelease,
+        isCancelled: () -> Boolean = { false },
+        onCallCreated: (Call) -> Unit = {},
+        onProgress: (Float) -> Unit,
+    ): File {
         val url = rel.apkUrl?.trim().orEmpty()
         if (url.isEmpty()) error("这个版本没有 Android 安装包")
+        if (!isTrustedReleaseUrl(url)) error("安装包下载地址不受信任")
         cached(context, rel)?.let {
             onProgress(1f)
             return it
@@ -90,28 +134,37 @@ object UpdateClient {
         val part = File("${file.path}.part")
         if (part.exists()) part.delete()
         val req = Request.Builder().url(url).header("User-Agent", "swun-ehall").header("Accept", "*/*").build()
-        CampusHttp.followClient.newCall(req).execute().use { r ->
-            if (r.code !in 200..399) error("下载失败 HTTP ${r.code}")
-            val body = r.body ?: error("下载失败：空响应")
-            val total = body.contentLength()
-            var got = 0L
-            part.outputStream().use { out ->
-                body.byteStream().use { inp ->
-                    val buf = ByteArray(16 * 1024)
-                    while (true) {
-                        val n = inp.read(buf)
-                        if (n <= 0) break
-                        out.write(buf, 0, n)
-                        got += n
-                        if (total > 0) onProgress((got.toFloat() / total).coerceIn(0f, 1f))
+        val call = CampusHttp.externalClient.newCall(req)
+        onCallCreated(call)
+        try {
+            call.execute().use { r ->
+                if (r.code !in 200..399) error("下载失败 HTTP ${r.code}")
+                val body = r.body ?: error("下载失败：空响应")
+                val total = body.contentLength()
+                var got = 0L
+                part.outputStream().use { out ->
+                    body.byteStream().use { inp ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            if (isCancelled()) error("已取消")
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            got += n
+                            if (total > 0) onProgress((got.toFloat() / total).coerceIn(0f, 1f))
+                        }
                     }
                 }
             }
+            if (isCancelled()) error("已取消")
+            if (file.exists()) file.delete()
+            if (!part.renameTo(file)) error("保存安装包失败")
+            onProgress(1f)
+            return file
+        } catch (e: Exception) {
+            part.delete()
+            throw e
         }
-        if (file.exists()) file.delete()
-        part.renameTo(file)
-        onProgress(1f)
-        return file
     }
 
     fun install(context: Context, file: File) {

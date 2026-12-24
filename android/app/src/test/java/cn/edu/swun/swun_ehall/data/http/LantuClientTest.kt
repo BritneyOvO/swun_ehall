@@ -55,4 +55,37 @@ class LantuClientTest {
         assertFalse(failure is LantuSessionExpiredException)
         assertEquals("蓝图返回了空响应，请重试", failure?.message)
     }
+
+    @Test fun restoreLocalDecryptsProtectedFileAndReadsLegacyPlaintext() {
+        val dir = java.nio.file.Files.createTempDirectory("lantu-cipher-test").toFile()
+        try {
+            val cipher = object : TextCipher {
+                override fun protect(plain: String): String =
+                    if (plain.isEmpty()) "" else TextCipher.PREFIX + plain.reversed()
+
+                override fun unprotect(stored: String): String =
+                    if (stored.startsWith(TextCipher.PREFIX)) {
+                        stored.removePrefix(TextCipher.PREFIX).reversed()
+                    } else {
+                        stored
+                    }
+            }
+            val file = java.io.File(dir, "lantu.json")
+            val payload = """{"token":"tok_abc_123","uuid":"web1","schoolId":187}"""
+
+            // Protected format
+            file.writeText(cipher.protect(payload))
+            val protectedClient = LantuClient(file, cipher)
+            assertTrue(protectedClient.restoreLocal())
+            assertEquals("tok_abc_123", protectedClient.token)
+
+            // Legacy plaintext format
+            file.writeText(payload)
+            val legacyClient = LantuClient(file, cipher)
+            assertTrue(legacyClient.restoreLocal())
+            assertEquals("tok_abc_123", legacyClient.token)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

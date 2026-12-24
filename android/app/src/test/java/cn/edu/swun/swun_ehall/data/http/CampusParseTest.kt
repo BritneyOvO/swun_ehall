@@ -593,4 +593,26 @@ class CampusParseTest {
         assertEquals("date=null", yktLedgerBody(null))
         assertEquals("date=2026-11-25", yktLedgerBody(java.time.LocalDate.of(2026, 11, 25)))
     }
+
+    @Test
+    fun historicalTermCalendarDoesNotInflateTotalWeeksFromToday() {
+        val raw = JSONObject(
+            """
+            {
+              "zs": "1",
+              "rqazcList": [
+                {"rq": "2024-09-02", "zc": "1", "xqj": "1"},
+                {"rq": "2024-09-08", "zc": "1", "xqj": "7"}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val lessons = listOf(
+            cn.edu.swun.swun_ehall.data.model.Lesson("高等数学", "BX-201", "周涛", 1, 1, 2, "001111111111111111"),
+        )
+        val cal = jwxtTermCalendar(raw, lessons)
+        assertEquals(3, cal.week)
+        assertEquals(18, cal.total)
+        assertEquals(java.time.LocalDate.of(2024, 9, 2), cal.week1Monday)
+    }
 }

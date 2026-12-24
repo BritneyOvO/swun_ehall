@@ -11,6 +11,7 @@ import cn.edu.swun.swun_ehall.data.model.SchoolCalendar
 import cn.edu.swun.swun_ehall.data.model.XkCourse
 import cn.edu.swun.swun_ehall.data.model.XkRound
 import cn.edu.swun.swun_ehall.data.model.currentSchoolTerm
+import cn.edu.swun.swun_ehall.data.model.sortExams
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -307,7 +308,7 @@ class JwxtClient {
                 ),
             )
         }
-        return out
+        return sortExams(out)
     }
 
     fun creditFromGrades(items: List<Grade>): CreditProgress {
@@ -565,6 +566,29 @@ fun jwxtCurrentWeek(json: JSONObject, today: java.time.LocalDate = java.time.Loc
         else -> 1
     }.coerceAtLeast(1)
     return JwxtWeek(week, maxOf(maxZc, week, 16), anchor)
+}
+
+/** Calendar metadata for historical terms: does not inflate total weeks using today's date. */
+fun jwxtTermCalendar(json: JSONObject, lessons: List<Lesson>): JwxtWeek {
+    val listed = json.optString("zs").toIntOrNull()?.takeIf { it in 1..30 }
+    val days = json.optJSONArray("rqazcList") ?: JSONArray()
+    var maxZc = listed ?: 0
+    var anchor: java.time.LocalDate? = null
+    for (i in 0 until days.length()) {
+        val m = days.optJSONObject(i) ?: continue
+        val date = parseJwxtDate(m.optString("rq")) ?: continue
+        val zc = m.optString("zc").toIntOrNull()?.takeIf { it in 1..30 } ?: listed ?: continue
+        if (zc > maxZc) maxZc = zc
+        if (anchor == null) {
+            val weekday = m.optString("xqj").toIntOrNull()?.takeIf { it in 1..7 } ?: date.dayOfWeek.value
+            val monday = date.minusDays((weekday - 1).toLong())
+            anchor = monday.minusWeeks((zc - 1).toLong())
+        }
+    }
+    val fromLessons = lessons.maxOfOrNull { it.weeks.length } ?: 0
+    val total = maxOf(maxZc, fromLessons, 16).coerceIn(1, 30)
+    val firstActiveWeek = (1..total).firstOrNull { w -> lessons.any { it.inWeek(w) } } ?: 1
+    return JwxtWeek(firstActiveWeek, total, anchor)
 }
 
 private fun parseJwxtDate(raw: String): java.time.LocalDate? {
